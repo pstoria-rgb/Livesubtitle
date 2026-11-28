@@ -142,7 +142,7 @@ body.sub #exitSub{display:block}
 const $ = id => document.getElementById(id);
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const log = $('log');
-let rec = null, running = false, lines = [], interimEl = null, lastInterim = '', previewTimer = null;
+let rec = null, running = false, recActive = false, curUtter = null, ttsWatch = null, lines = [], interimEl = null, lastInterim = '', previewTimer = null;
 
 // ---- 저장된 설정 불러오기 ----
 const store = {
@@ -259,6 +259,7 @@ function startRec(){
   rec.continuous = true;
   rec.interimResults = true;
   rec.maxAlternatives = 1;
+  rec.onstart = () => { recActive = true; };
   rec.onresult = e => {
     let interim = '';
     for (let i = e.resultIndex; i < e.results.length; i++) {
@@ -275,6 +276,7 @@ function startRec(){
     toast('음성 인식 오류: ' + e.error);
   };
   rec.onend = () => {
+    recActive = false;
     if (lastInterim) commit(lastInterim);
     if (running && !holdMic) setTimeout(() => { if (running && !holdMic) { try { rec.start(); } catch(e){} } }, 250);
     else setStatus('대기 중', false);
@@ -286,7 +288,7 @@ function startRec(){
 }
 function stop(){
   running = false;
-  ttsQueue = []; holdMic = false; ttsBusy = false;
+  ttsQueue = []; holdMic = false; ttsBusy = false; curUtter = null; clearTimeout(ttsWatch);
   try { speechSynthesis.cancel(); } catch(e) {}
   try { rec && rec.stop(); } catch(e) {}
   $('start').textContent = '▶ 시작'; $('start').classList.remove('on');
@@ -323,9 +325,10 @@ function speak(text, force){
   if (!ttsBusy) nextSpeak();
 }
 function nextSpeak(){
+  clearTimeout(ttsWatch);
   const text = ttsQueue.shift();
   if (!text) {
-    ttsBusy = false;
+    ttsBusy = false; curUtter = null;
     if (holdMic) { holdMic = false; if (running) { setStatus('듣는 중 · ' + $('srcLang').selectedOptions[0].text, true); try { rec.start(); } catch(e) {} } }
     return;
   }
@@ -339,9 +342,20 @@ function nextSpeak(){
   const v = speechSynthesis.getVoices().find(x => x.name === $('voice').value);
   if (v) u.voice = v;
   u.rate = parseFloat($('rate').value) || 1;
-  u.onend = u.onerror = () => nextSpeak();
+  // 크롬은 읽기 끝 신호(onend)를 빠뜨리는 버그가 있어, 참조를 붙잡아 두고 예상 시간이 지나면 강제로 다음으로 넘어갑니다
+  curUtter = u;
+  const done = () => { if (curUtter !== u) return; curUtter = null; nextSpeak(); };
+  u.onend = u.onerror = done;
+  ttsWatch = setTimeout(() => { if (curUtter === u) { try { speechSynthesis.cancel(); } catch(e) {} done(); } }, 2000 + text.length * 260 / u.rate);
   speechSynthesis.speak(u);
 }
+
+// ---- 감시: 인식이 어떤 이유로든 멈춰 있으면 1.5초마다 다시 켭니다 ----
+setInterval(() => {
+  if (!running) return;
+  if (holdMic && !ttsBusy) holdMic = false;
+  if (!holdMic && !recActive) { try { rec.start(); } catch(e) {} }
+}, 1500);
 if (hasTTS) { loadVoices(); speechSynthesis.onvoiceschanged = loadVoices; }
 else { $('tts').disabled = true; $('tts').parentElement.title = '이 브라우저는 음성 읽기를 지원하지 않습니다'; }
 $('tts').checked = store.get('tts', '0') === '1';
